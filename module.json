@@ -1,0 +1,327 @@
+{
+  "name": "direct",
+  "description": "Chat with an OpenAI-compatible model API without a local agent executable.",
+  "entry": "index.ts",
+  "activated": true,
+  "keepAlive": true,
+  "effects": [
+    "network"
+  ],
+  "uses": [
+    "agent.register",
+    "secrets.get",
+    "runtime-callback.event"
+  ],
+  "secrets": [
+    "direct_model_api"
+  ],
+  "tools": [
+    {
+      "name": "settings",
+      "description": "Configure the model connection",
+      "visibility": [
+        "owner"
+      ],
+      "agentCallable": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "values": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "input": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "output": {}
+    },
+    {
+      "name": "health",
+      "description": "Check model settings and credentials",
+      "visibility": [
+        "kernel"
+      ],
+      "readOnly": true,
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "output": {}
+    },
+    {
+      "name": "inspect",
+      "description": "List the configured model",
+      "visibility": [
+        "kernel"
+      ],
+      "readOnly": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "version": {
+            "type": "number"
+          },
+          "args": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "configurationRevision": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "version"
+        ]
+      },
+      "output": {}
+    },
+    {
+      "name": "start",
+      "description": "Start a model conversation turn",
+      "visibility": [
+        "kernel"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "lane": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "sessionDir": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "systemPrompt": {
+            "type": "string"
+          },
+          "resources": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "configurationRevision": {
+            "type": "string"
+          },
+          "callbacks": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deadline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerOptions": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "extraTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "searchTools": {
+            "type": "boolean"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          },
+          "hostPaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "content": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": [
+          "operationId",
+          "sessionDir",
+          "prompt",
+          "systemPrompt",
+          "callbacks",
+          "deadline"
+        ]
+      },
+      "output": {}
+    },
+    {
+      "name": "status",
+      "description": "Read the conversation turn outcome",
+      "visibility": [
+        "kernel"
+      ],
+      "readOnly": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId"
+        ]
+      },
+      "output": {}
+    },
+    {
+      "name": "inject",
+      "description": "Report that this provider does not support in-flight messages",
+      "visibility": [
+        "kernel"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": [
+          "operationId"
+        ]
+      },
+      "output": {}
+    },
+    {
+      "name": "abort",
+      "description": "Stop an in-flight model request",
+      "visibility": [
+        "kernel"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId"
+        ]
+      },
+      "output": {}
+    },
+    {
+      "name": "release",
+      "description": "Acknowledge a settled model request",
+      "visibility": [
+        "kernel"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId"
+        ]
+      },
+      "output": {}
+    },
+    {
+      "name": "transcript",
+      "description": "Read recent assistant replies",
+      "visibility": [
+        "kernel"
+      ],
+      "readOnly": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sessionDir": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionDir",
+          "limit"
+        ]
+      },
+      "output": {}
+    }
+  ]
+}

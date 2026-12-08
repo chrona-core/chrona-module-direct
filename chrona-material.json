@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "source": [
+    "module.json",
+    "index.ts",
+    "model.ts"
+  ],
+  "artifacts": [],
+  "build": {
+    "commands": [],
+    "toolchain": "Bun",
+    "target": "bun (source only)"
+  }
+}
