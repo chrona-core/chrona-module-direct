@@ -3,4 +3,6 @@
 | ID | 场景 / 前置条件 | 触发动作 | 预期表现 | 异常 / 边界表现 | 验证 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | DIRECT-001 | 已批准启用直连模块 | 在网页配置 API Key、模型和可选 Base URL | 保存后可测试选定模型 | 缺项或认证失败有明确提示。保存后地址固定，避免凭据误发 | Web `integration/initial-installation.browser-test.ts`，本地模拟模型服务 | tested |
-| DIRECT-002 | 直连 Provider 已配置 | 在 Chat 发送文字并继续对话 | 通过 OpenAI 兼容 Chat Completions 获取回复，保留成功轮次供续聊 | 请求失败或取消可以结算，重复启动不重复调用模型 | Web `integration/initial-installation.browser-test.ts` 覆盖首次回复与续聊 | tested |
+| DIRECT-002 | 直连 Provider 已配置 | 在 Chat 发送文字并继续对话 | 通过 OpenAI 兼容 Chat Completions 接收 SSE 片段或完整 JSON，生成时在 Chat 展示已收到的 SSE 文本，保留成功轮次供续聊 | 请求失败或取消可以结算，重复启动不重复调用模型 | Web `integration/initial-installation.browser-test.ts` 覆盖首次回复与续聊 | tested |
+| DIRECT-003 | 模型启用了图片或思考强度 | 启动回合 | 发送内联图片及所选 `reasoning_effort`，后续轮次重放已保存的原始消息内容 | 由配置方启用与端点兼容的选项 | `provider.bun.test.ts` | tested |
+| DIRECT-004 | 模型正在回复 | 追加文字 | 当前请求完成后用同一上下文发出下一条请求，累计同一 Run 用量 | 停止会取消活动请求并放弃尚未发送的消息 | `provider.bun.test.ts` | tested |
