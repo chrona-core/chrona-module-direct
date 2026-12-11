@@ -1,9 +1,13 @@
 {
   "schema": 1,
   "source": [
-    "module.json",
+    "bun.lock",
     "index.ts",
-    "model.ts"
+    "meta.json",
+    "model.ts",
+    "module.json",
+    "package.json",
+    "tsconfig.json"
   ],
   "artifacts": [],
   "build": {

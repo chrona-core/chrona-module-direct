@@ -34,7 +34,7 @@ export class ModelRequestError extends Error {}
 type Usage = { prompt_tokens?: number; completion_tokens?: number };
 type Chunk = { choices?: { index?: number; delta?: { content?: unknown }; finish_reason?: string | null }[]; usage?: Usage; error?: unknown };
 
-async function streamReply(body: ReadableStream<Uint8Array>, onText?: (text: string) => void) {
+async function streamReply(body: ReadableStream<Uint8Array<ArrayBuffer>>, onText?: (text: string) => void) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "", text = "", finished = false;
   let usage: Usage | undefined;
