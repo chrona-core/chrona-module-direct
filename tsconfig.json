@@ -1,0 +1,41 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": [
+      "bun"
+    ],
+    "paths": {
+      "chrona": [
+        "./.chrona/chrona/sdk.d.ts"
+      ],
+      "chrona/*": [
+        "./.chrona/chrona/*.d.ts"
+      ]
+    },
+    "allowJs": false
+  },
+  "include": [
+    "index.ts",
+    "model.ts"
+  ],
+  "exclude": [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/*.browser-test.ts",
+    "**/*.fixture.ts",
+    "**/*.fixture.tsx",
+    "test.ts",
+    "test-*.ts",
+    "*-test.ts",
+    "*-harness.ts",
+    "playwright.config.ts",
+    "registration-test-build.ts",
+    "dev-workbench.ts"
+  ]
+}

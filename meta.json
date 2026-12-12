@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "title": "Direct",
+  "titleZh": "直连模型",
+  "description": "直连兼容 OpenAI 的模型 API。",
+  "descriptionEn": "Connect directly to an OpenAI-compatible model API.",
+  "category": "Providers",
+  "categoryZh": "执行提供方",
+  "icon": "zap"
+}
