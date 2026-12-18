@@ -1,4 +1,12 @@
 {
+  "manifestVersion": 1,
+  "version": "0.1.0",
+  "provides": {
+    "provider": "1.0.0"
+  },
+  "requires": {
+    "kernel.agent": "^1.0.0"
+  },
   "name": "direct",
   "description": "Chat with an OpenAI-compatible model API without a local agent executable.",
   "entry": "index.ts",
@@ -48,6 +56,7 @@
     },
     {
       "name": "health",
+      "contract": "provider",
       "description": "Check model settings and credentials",
       "visibility": [
         "kernel"
@@ -62,6 +71,7 @@
     },
     {
       "name": "inspect",
+      "contract": "provider",
       "description": "List the configured model",
       "visibility": [
         "kernel"
@@ -97,6 +107,7 @@
     },
     {
       "name": "start",
+      "contract": "provider",
       "description": "Start a model conversation turn",
       "visibility": [
         "kernel"
@@ -210,6 +221,7 @@
     },
     {
       "name": "status",
+      "contract": "provider",
       "description": "Read the conversation turn outcome",
       "visibility": [
         "kernel"
@@ -230,6 +242,7 @@
     },
     {
       "name": "inject",
+      "contract": "provider",
       "description": "Report that this provider does not support in-flight messages",
       "visibility": [
         "kernel"
@@ -260,6 +273,7 @@
     },
     {
       "name": "abort",
+      "contract": "provider",
       "description": "Stop an in-flight model request",
       "visibility": [
         "kernel"
@@ -279,6 +293,7 @@
     },
     {
       "name": "release",
+      "contract": "provider",
       "description": "Acknowledge a settled model request",
       "visibility": [
         "kernel"
@@ -298,6 +313,7 @@
     },
     {
       "name": "transcript",
+      "contract": "provider",
       "description": "Read recent assistant replies",
       "visibility": [
         "kernel"
