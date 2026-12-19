@@ -63,8 +63,8 @@ async function settings(args: Record<string, unknown>) {
   if (args.action === "validate" || args.action === "write") {
     const input = args.action === "validate" ? args.input as typeof args : args;
     const next = modelSettings(input.values as typeof args);
-    if (current && current.baseUrl !== next.baseUrl) {
-      const message = "为避免把 API Key 发给其他服务，已保存的 Base URL 不可更改。";
+    if (current && current.baseUrl !== next.baseUrl && (args.action === "validate" || await key())) {
+      const message = "请先清除旧 API Key，单独保存新地址后再填写新密钥。";
       if (args.action === "validate") return { ok: false, message };
       throw new Error(message);
     }
@@ -73,11 +73,12 @@ async function settings(args: Record<string, unknown>) {
     await register(next);
     current = next;
   }
+  const configured = !!await key();
   return { version: 1, values: current ?? { baseUrl: "", model: "" }, managedCredentials: [secretName], sections: [{
     id: "model", title: "Model connection", validate: true, fields: [
-      { key: "apiKey", kind: "secret", label: "API Key", secretName, secretField: "apiKey", configured: !!await key(), required: true },
+      { key: "apiKey", kind: "secret", label: "API Key", secretName, secretField: "apiKey", configured, allowClear: true, required: !current },
       { key: "model", kind: "string", label: "Model ID", required: true },
-      { key: "baseUrl", kind: "string", label: "Base URL", placeholder: defaultBaseUrl, immutableOnEdit: !!current },
+      { key: "baseUrl", kind: "string", label: "Base URL", placeholder: defaultBaseUrl, immutableOnEdit: !!current && configured, ...(current && { description: "更换服务时，先清除旧密钥，单独保存新地址后再填写新密钥。" }) },
       { key: "images", kind: "boolean", label: "Image input", description: "Enable for models that accept images." },
       { key: "reasoning", kind: "boolean", label: "Reasoning effort", description: "Enable for models that accept reasoning_effort." },
       { key: "nonStreaming", kind: "boolean", label: "Return replies all at once", description: "Enable for APIs that reject streaming options." },

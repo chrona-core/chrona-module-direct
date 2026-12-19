@@ -17,7 +17,8 @@ async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean) {
   throw new Error("Direct fixture deadline");
 }
 
-test("[DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends images and effort, and queues a follow-up without replaying the original request", async () => {
+test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends images and effort, and queues a follow-up without replaying the original request", async () => {
+  let credential = key;
   const data = await mkdtemp(join(tmpdir(), "chrona-direct-test-"));
   const sessionDir = join(data, "session");
   await mkdir(sessionDir);
@@ -50,7 +51,7 @@ test("[DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends images and ef
   let registration: any;
   const handlers = new Map<string, (args?: any) => Promise<any>>();
   mock.module("chrona", () => ({
-    chrona: { paths: { data }, secret: async () => ({ value: { apiKey: key } }) },
+    chrona: { paths: { data }, secret: async () => ({ value: { apiKey: credential } }) },
     applicationCall: async (name: string, args: unknown) => {
       if (name === "agent.register") registration = args;
       else callbacks.push(args);
@@ -105,6 +106,14 @@ test("[DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends images and ef
     await tool("settings", { action: "write", values: { model: "fixture", baseUrl, nonStreaming: true } });
     expect(registration.configuration.revision).not.toBe(revision);
     expect(registration.capabilities.images).toBe(false);
+    const move = { action: "write", values: { model: "fixture", baseUrl: "https://other.example/v1" } };
+    expect((await tool("settings", { action: "validate", input: move })).ok).toBe(false);
+    await expect(tool("settings", move)).rejects.toThrow("API Key");
+    credential = "";
+    expect((await tool("settings", move)).values.baseUrl).toBe(move.values.baseUrl);
+    expect((await tool("health")).available).toBe(false);
+    await tool("settings", { action: "write", values: { model: "fixture", baseUrl, nonStreaming: true } });
+    credential = key;
     expect((await tool("inspect")).data.models[0].effort).toBeNull();
     expect((await tool("settings", { action: "test-connection" })).ok).toBe(true);
     expect(requests.at(-1)).not.toHaveProperty("stream");
