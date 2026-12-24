@@ -38,7 +38,6 @@ type Usage = { prompt_tokens?: number; completion_tokens?: number };
 type Chunk = { choices?: { index?: number; delta?: { content?: unknown }; finish_reason?: string | null }[]; usage?: Usage; error?: unknown };
 
 async function streamReply(body: ReadableStream<Uint8Array<ArrayBuffer>>, onText?: (text: string) => void) {
-  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "", text = "", finished = false;
   let usage: Usage | undefined;
   function event(frame: string) {
@@ -56,30 +55,19 @@ async function streamReply(body: ReadableStream<Uint8Array<ArrayBuffer>>, onText
     if (chunk.usage) usage = chunk.usage;
     return false;
   }
-  try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) {
-        if (buffer.trim()) event(buffer);
-        break;
-      }
-      buffer += next.value;
-      let boundary: RegExpMatchArray | null;
-      while ((boundary = buffer.match(/\r?\n\r?\n/)) !== null) {
-        const end = boundary.index!;
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + boundary[0].length);
-        if (event(frame)) return { text, usage };
-      }
+  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    let boundary: RegExpMatchArray | null;
+    while ((boundary = buffer.match(/\r?\n\r?\n/)) !== null) {
+      const end = boundary.index!;
+      const frame = buffer.slice(0, end);
+      buffer = buffer.slice(end + boundary[0].length);
+      if (event(frame)) return { text, usage };
     }
-    if (!finished) throw new ModelRequestError("模型回复在结束前断开。");
-    return { text, usage };
-  } finally {
-    try { await reader.cancel(); }
-    catch (error) {
-      console.error(JSON.stringify({ component: "direct", event: "stream_cancel_failed", error: error instanceof Error ? error.name : "failed" }));
-    } finally { reader.releaseLock(); }
   }
+  if (buffer.trim()) event(buffer);
+  if (!finished) throw new ModelRequestError("模型回复在结束前断开。");
+  return { text, usage };
 }
 
 export async function reply(settings: ModelSettings, apiKey: string, messages: Message[], signal: AbortSignal,

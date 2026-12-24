@@ -115,11 +115,16 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
     expect(await tool("start", input)).toEqual({ operationId });
     const transcript = () => tool("transcript", { sessionDir, runId: operationId, limit: 10 });
     expect(await until(transcript, items => !!items.at(-1)?.partial)).toMatchObject([{ text: "Streaming 你", partial: true }]);
+    expect(await tool("start", input)).toEqual({ operationId });
+    expect(await tool("status", { operationId })).toEqual({ operationId, outcome: null, failure: false });
+    await expect(tool("release", { operationId })).rejects.toThrow("仍在运行");
     expect(await tool("inject", { operationId, message: "Now summarize" })).toEqual({ accepted: true });
     expect(requests).toHaveLength(2);
     finishFirst.resolve();
     const status = (id: string) => until(() => tool("status", { operationId: id }), value => !!value.outcome);
     expect((await status(operationId)).outcome.outcome).toBe("finished");
+    await expect(tool("inject", { operationId, message: "Too late" })).rejects.toThrow("当前无法排入");
+    expect(await tool("release", { operationId })).toEqual({ released: true });
     expect(requests).toHaveLength(3);
     expect(requests[1]).toMatchObject({ model: "override", stream: true, reasoning_effort: "high", messages: [
       { role: "system", content: "Be brief" }, { role: "user", content: [

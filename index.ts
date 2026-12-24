@@ -10,15 +10,14 @@ const name = "Direct model API";
 const secretName = "direct_model_api";
 type Images = Parameters<typeof userContent>[1];
 type InputMarker = { kind: "user"; id: string; at: string; inputDigest: string };
-type Live = { controller: AbortController; sessionDir: string; partial: string; at: string; input?: InputMarker; queue: string[]; remaining: number; accepting: boolean };
+type Live = { controller: AbortController; sessionDir: string; partial: string; at: string; input?: InputMarker; queue: string[]; remaining: number };
 const operations = new Map<string, Live>();
 const receipts = storage.resource("receipts", "sqlite")();
 receipts.exec("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, digest TEXT NOT NULL, outcome TEXT)");
 onDisconnect(() => receipts.close());
 type Start = { operationId: string; sessionDir: string; prompt: string; systemPrompt: string; model?: string; callbacks: string; deadline: string | null; configurationRevision?: string; images?: Images; providerOptions?: { model?: string; thinking?: unknown } };
-type Outcome = { outcome: "finished" | "failed" | "timed_out"; sessionId: string | null; error: string | null; stopEvidence?: "provider_idle" };
+type Outcome = { outcome: "finished" | "failed" | "timed_out"; sessionId: string | null; error: string | null };
 type Turn = { id: string; at: string; prompt: Message["content"]; text: string; followUp?: true };
-type Receipt = { digest: string; outcome: Outcome | null };
 
 async function read<T>(path: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(path, "utf8")) as T; }
@@ -34,10 +33,6 @@ async function save(path: string, data: unknown) {
 function digest(value: unknown) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 function inputMarker(id: string, at: string, text: string): InputMarker {
   return { kind: 'user', id: `${id}:user`, at, inputDigest: createHash('sha256').update(text).digest('hex') };
-}
-function readReceipt(id: string) {
-  const row = receipts.query<{ digest: string; outcome: string | null }, [string]>("SELECT digest, outcome FROM receipts WHERE id = ?").get(id);
-  return row && { digest: row.digest, outcome: row.outcome && JSON.parse(row.outcome) };
 }
 function historyPath(sessionDir: string) { return join(sessionDir, "direct.json"); }
 // The kernel permits up to 41 characters per credential field.
@@ -98,7 +93,8 @@ function replyError(error: unknown) {
     : error instanceof Error && error.name === "TimeoutError" ? "模型请求超时。" : "无法读取模型回复。";
 }
 
-async function run(input: Start, config: ModelSettings, apiKey: string, live: Live, receipt: Receipt) {
+async function run(input: Start, config: ModelSettings, apiKey: string, live: Live) {
+  let outcome: Outcome;
   const { controller } = live;
   const { operationId, sessionDir, callbacks } = input;
   const emit = (event: Record<string, unknown>) => applicationCall("runtime-callback.event", { callbackId: callbacks, event });
@@ -145,80 +141,87 @@ async function run(input: Start, config: ModelSettings, apiKey: string, live: Li
       controller.signal.throwIfAborted();
       prompt = live.queue.shift();
     }
-    live.accepting = false;
-    receipt.outcome = { outcome: "finished", sessionId: operationId, error: null };
+    outcome = { outcome: "finished", sessionId: operationId, error: null };
   } catch (error) {
     const message = controller.signal.aborted ? "模型请求已停止。" : replyError(error);
-    // This provider has no child process or pending tool work once its request has settled.
-    receipt.outcome = { outcome: controller.signal.reason?.name === "TimeoutError" ? "timed_out" : "failed", sessionId: null, error: message };
-  } finally { live.accepting = false; clearTimeout(timer); }
-  try { receipts.run("UPDATE receipts SET outcome = ? WHERE id = ?", [JSON.stringify(receipt.outcome), operationId]); }
-  finally { operations.delete(operationId); }
-  await emit({ kind: "settled", operationId, outcome: receipt.outcome });
+    outcome = { outcome: controller.signal.reason?.name === "TimeoutError" ? "timed_out" : "failed", sessionId: null, error: message };
+  } finally {
+    clearTimeout(timer);
+    operations.delete(operationId);
+  }
+  receipts.run("UPDATE receipts SET outcome = ? WHERE id = ?", [JSON.stringify(outcome), operationId]);
+  await emit({ kind: "settled", operationId, outcome });
+}
+
+function start(input: Start, config: ModelSettings | undefined, apiKey: string, error: string | null) {
+  const { operationId } = input;
+  const hash = digest(input);
+  const unavailable = error ?? (config && input.configurationRevision === digest(config) ? null : "模型设置已变化，请重新发起对话。")
+    ?? (input.images?.length && !config?.images ? "此模型未启用图片输入。" : null)
+    ?? (input.model && input.providerOptions?.model && input.model !== input.providerOptions.model ? "所选模型与本轮指定的模型冲突。" : null);
+  const failure: Outcome | null = unavailable ? { outcome: "failed", sessionId: null, error: unavailable } : null;
+  const inserted = receipts.run("INSERT INTO receipts VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    [operationId, hash, failure && JSON.stringify(failure)]);
+  if (!inserted.changes) {
+    const existing = receipts.query<{ digest: string }, [string]>("SELECT digest FROM receipts WHERE id = ?").get(operationId);
+    if (existing?.digest !== hash) throw new Error("模型请求与已有回执不一致。");
+    return { operationId };
+  }
+  if (failure || !config) return { operationId };
+  const live: Live = { controller: new AbortController(), sessionDir: input.sessionDir, partial: "", at: new Date().toISOString(), queue: [], remaining: 10 };
+  operations.set(operationId, live);
+  void run(input, config, apiKey, live).catch(error => console.error(JSON.stringify({ component: "direct", event: "run_settlement_failed", operationId, error: (error as { code?: string }).code ?? "failed" })));
+  return { operationId };
+}
+
+async function transcript(args: Record<string, unknown>) {
+  const sessionDir = String(args.sessionDir), limit = Number(args.limit);
+  const history = await read<Turn[]>(historyPath(sessionDir)) ?? [];
+  const runId = typeof args.runId === "string" ? args.runId : undefined;
+  const live = runId ? operations.get(runId) : undefined;
+  const active = live?.sessionDir === sessionDir ? live : undefined;
+  const partial = active?.partial
+    ? [{ kind: "text", id: runId, at: active.at, text: active.partial, partial: true }] : [];
+  const completed = history.slice(-limit).flatMap(({ id, at, text, prompt, followUp }) => {
+    const reply = { kind: "text", id, messageId: id, at, text };
+    return followUp && typeof prompt === "string" ? [inputMarker(id, at, prompt), reply] : [reply];
+  });
+  const activeInput = active?.input;
+  const newInput = activeInput && !completed.some(item => item.id === activeInput.id) ? [activeInput] : [];
+  return [...completed, ...newInput, ...partial].slice(-limit);
+}
+
+async function handleTool(id: string, args: Record<string, unknown>, params: Record<string, unknown>) {
+  if (id === "settings") return settings(args, params);
+  if (id === "health" || id === "inspect" || id === "start") {
+    const current = modelSettings(params);
+    const { config } = current;
+    if (id === "inspect") return { query: "models", version: 1, data: { defaultModel: config?.model ?? null, nextCursor: null,
+      models: config ? [{ id: config.model, label: config.model, effort: config.reasoning ? { options: [...efforts], default: null } : null }] : [] } };
+    const apiKey = config ? await key(config.baseUrl) : "";
+    const error = current.error ?? (apiKey ? null : "请先填写 API Key。");
+    if (id === "health") return { name, available: !error, supportsRunModel: true, complete: false, sandboxed: false, error };
+    return start(args as unknown as Start, config, apiKey, error);
+  }
+  if (id === "transcript") return transcript(args);
+  const operationId = String(args.operationId);
+  if (id === "status") {
+    const row = receipts.query<{ outcome: string | null }, [string]>("SELECT outcome FROM receipts WHERE id = ?").get(operationId);
+    const outcome = row?.outcome ? JSON.parse(row.outcome) as Outcome : null;
+    return { operationId, outcome, failure: !outcome && !operations.has(operationId) };
+  }
+  if (id === "abort") { operations.get(operationId)?.controller.abort(); return { requested: true }; }
+  if (id === "inject") {
+    const live = operations.get(operationId);
+    if (!live || live.controller.signal.aborted || !live.remaining) throw new Error("当前无法排入更多后续消息。");
+    if (typeof args.message !== "string" || !args.message.trim() || (args.images as Images)?.length) throw new Error("生成期间仅可追加文字。");
+    live.queue.push(args.message);
+    live.remaining--;
+    return { accepted: true };
+  }
+  if (id === "release" && !operations.has(operationId)) return { released: true };
+  throw new Error("模型操作仍在运行。");
 }
 
 on("register", async ({ params }) => { await register(modelSettings(params).config); return {}; });
-on("tool", async ({ id, args, params }) => {
-  const handle = async () => {
-    if (id === "settings") return settings(args, params);
-    if (id === "health" || id === "inspect" || id === "start") {
-      const current = modelSettings(params);
-      const { config } = current;
-      if (id === "inspect") return { query: "models", version: 1, data: { defaultModel: config?.model ?? null, nextCursor: null,
-        models: config ? [{ id: config.model, label: config.model, effort: config.reasoning ? { options: [...efforts], default: null } : null }] : [] } };
-      const apiKey = config ? await key(config.baseUrl) : "";
-      const error = current.error ?? (apiKey ? null : "请先填写 API Key。");
-      if (id === "health") return { name, available: !error, supportsRunModel: true, complete: false, sandboxed: false, error };
-      const input = args as unknown as Start;
-      const { operationId } = input;
-      const hash = digest(input);
-      const unavailable = error ?? (config && input.configurationRevision === digest(config) ? null : "模型设置已变化，请重新发起对话。")
-        ?? (input.images?.length && !config?.images ? "此模型未启用图片输入。" : null)
-        ?? (input.model && input.providerOptions?.model && input.model !== input.providerOptions.model ? "所选模型与本轮指定的模型冲突。" : null);
-      const receipt: Receipt = { digest: hash, outcome: unavailable ? { outcome: "failed", sessionId: null, error: unavailable } : null };
-      const inserted = receipts.run("INSERT INTO receipts VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
-        [operationId, hash, receipt.outcome && JSON.stringify(receipt.outcome)]);
-      if (!inserted.changes) {
-        if (readReceipt(operationId)?.digest !== hash) throw new Error("模型请求与已有回执不一致。");
-        return { operationId };
-      }
-      if (receipt.outcome || !config) return { operationId };
-      const live: Live = { controller: new AbortController(), sessionDir: input.sessionDir, partial: "", at: new Date().toISOString(), queue: [], remaining: 10, accepting: true };
-      operations.set(operationId, live);
-      void run(input, config, apiKey, live, receipt).catch(error => console.error(JSON.stringify({ component: "direct", event: "run_settlement_failed", operationId, error: (error as { code?: string }).code ?? "failed" })));
-      return { operationId };
-    }
-    if (id === "transcript") {
-      const sessionDir = String(args.sessionDir), limit = Number(args.limit);
-      const history = await read<Turn[]>(historyPath(sessionDir)) ?? [];
-      const runId = typeof args.runId === "string" ? args.runId : undefined;
-      const active = runId ? operations.get(runId) : undefined;
-      const partial = active?.sessionDir === sessionDir && active.partial && active.accepting
-        ? [{ kind: "text", id: runId, at: active.at, text: active.partial, partial: true }] : [];
-      const completed = history.slice(-limit).flatMap(({ id, at, text, prompt, followUp }) => {
-        const reply = { kind: "text", id, messageId: id, at, text };
-        return followUp && typeof prompt === "string" ? [inputMarker(id, at, prompt), reply] : [reply];
-      });
-      const activeInput = active?.sessionDir === sessionDir ? active.input : undefined;
-      const newInput = activeInput && !completed.some(item => item.id === activeInput.id) ? [activeInput] : [];
-      return [...completed, ...newInput, ...partial].slice(-limit);
-    }
-    const operationId = String(args.operationId);
-    if (id === "status") {
-      const receipt = readReceipt(operationId);
-      return { operationId, outcome: receipt?.outcome ?? null, failure: !receipt?.outcome && !operations.has(operationId) };
-    }
-    if (id === "abort") { operations.get(operationId)?.controller.abort(); return { requested: true }; }
-    if (id === "inject") {
-      const live = operations.get(operationId);
-      if (!live?.accepting || live.controller.signal.aborted || !live.remaining) throw new Error("当前无法排入更多后续消息。");
-      if (typeof args.message !== "string" || !args.message.trim() || (args.images as Images)?.length) throw new Error("生成期间仅可追加文字。");
-      live.queue.push(args.message);
-      live.remaining--;
-      return { accepted: true };
-    }
-    if (id === "release" && !operations.has(operationId)) return { released: true };
-    throw new Error("模型操作仍在运行。");
-  };
-  return { result: await handle() };
-});
+on("tool", async ({ id, args, params }) => ({ result: await handleTool(id, args, params) }));
