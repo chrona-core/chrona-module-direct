@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { settingsConfig } from "./settings.config";
 
 const key = "offline-fixture-key";
 const event = (value: object | string) => `data: ${typeof value === "string" ? value : JSON.stringify(value)}\r\n\r\n`;
@@ -17,8 +18,8 @@ async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean) {
   throw new Error("Direct fixture deadline");
 }
 
-test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends images and effort, and queues a follow-up without replaying the original request", async () => {
-  let credential = key;
+test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct binds credentials to the configured endpoint, reloads settings and streams conversation turns", async () => {
+  const credentials: Record<string, string> = { apiKey: "unbound-legacy-key" };
   const data = await mkdtemp(join(tmpdir(), "chrona-direct-test-"));
   const sessionDir = join(data, "session");
   await mkdir(sessionDir);
@@ -28,7 +29,7 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends 
   const finishBlocked = Promise.withResolvers<void>();
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     expect(new URL(request.url).pathname).toBe("/v1/chat/completions");
-    expect(request.headers.get("authorization")).toBe(`Bearer ${key}`);
+    if (request.headers.get("authorization") !== `Bearer ${key}`) return new Response(null, { status: 401 });
     const body = await request.json();
     requests.push(body);
     if (body.messages.at(-1).content === "Reply with OK.") return Response.json({ choices: [{ message: { content: "OK" } }] });
@@ -48,10 +49,24 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends 
       stream.close();
     } }), { headers: { "content-type": "text/event-stream" } });
   } });
+  let otherRequests = 0;
+  const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    otherRequests++;
+    if (request.headers.get("authorization") !== "Bearer new-fixture-key") return new Response(null, { status: 401 });
+    return Response.json({ choices: [{ message: { content: "OK" } }] });
+  } });
   let registration: any;
   const handlers = new Map<string, (args?: any) => Promise<any>>();
+  const previous = { CHRONA_DATA: process.env.CHRONA_DATA, CHRONA_RESOURCES: process.env.CHRONA_RESOURCES };
+  process.env.CHRONA_DATA = data;
+  process.env.CHRONA_RESOURCES = JSON.stringify((await import("./storage.config")).storageConfig);
+  let disconnect: () => void;
   mock.module("chrona", () => ({
-    chrona: { paths: { data }, secret: async () => ({ value: { apiKey: credential } }) },
+    onDisconnect: (handler: () => void) => { disconnect = handler; },
+    chrona: { paths: { data }, secret: async ({ name }: { name: string }) => {
+      expect(name).toBe("direct_model_api");
+      return { value: credentials };
+    } },
     applicationCall: async (name: string, args: unknown) => {
       if (name === "agent.register") registration = args;
       else callbacks.push(args);
@@ -59,15 +74,40 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends 
     on: (name: string, handler: (args?: any) => Promise<any>) => handlers.set(name, handler),
   }));
   try {
-    await import("./index");
-    const tool = async (id: string, args: object = {}) => (await handlers.get("tool")!({ id, args })).result;
-    await handlers.get("activated")!();
+    await import(process.env.CHRONA_TEST_PACKAGE ? join(process.env.CHRONA_TEST_PACKAGE, "index.ts") : "./index");
+    const defaults = Object.fromEntries(Object.entries(settingsConfig).map(([key, spec]) => [key, spec.default]));
+    let params = defaults;
+    const publish = async (values: object) => {
+      params = { ...defaults, ...values };
+      await handlers.get("register")!({ params });
+    };
+    const tool = async (id: string, args: object = {}) => (await handlers.get("tool")!({ id, args, params })).result;
+    const validate = (values: object) => tool("settings", { action: "validate", input: { action: "write", values } });
+    const testConnection = () => tool("settings", { action: "test-connection" });
+    await publish({});
     expect(registration.capabilities.images).toBe(false);
+    expect((await tool("inspect")).data.models).toEqual([]);
+    expect(await testConnection()).toMatchObject({ ok: false, message: expect.stringContaining("模型 ID") });
     const baseUrl = new URL("/v1", server.url).href;
-    await tool("settings", { action: "write", values: { model: "fixture", baseUrl, images: true, reasoning: true } });
+    const initial = { model: "fixture", baseUrl, images: true, reasoning: true };
+    expect((await validate({ ...initial, baseUrl: "http://example.invalid/v1" })).ok).toBe(false);
+    const first = await validate(initial);
+    expect(first.ok).toBe(true);
+    expect(first.credentialField).toMatch(/^[a-zA-Z][a-zA-Z0-9_]{0,40}$/);
+    credentials[first.credentialField] = "wrong-fixture-key";
+    expect((await validate(initial)).ok).toBe(true);
+    await publish(initial);
+    expect((await tool("health")).available).toBe(true);
+    expect(await testConnection()).toMatchObject({ ok: false, message: expect.stringContaining("拒绝认证") });
+    const view = await tool("settings", { action: "read" });
+    expect(view.values).toEqual({ ...defaults, ...initial });
+    expect(JSON.stringify(view)).not.toContain("wrong-fixture-key");
+    expect(view.sections[0].fields[0]).toMatchObject({ secretField: first.credentialField, configured: true, allowClear: true });
+    expect(view.sections[0].fields.find((field: any) => field.key === "baseUrl").immutableOnEdit).toBe(true);
+    credentials[first.credentialField] = key;
     expect(registration.capabilities.images).toBe(true);
     expect((await tool("inspect")).data.models[0].effort.options).toContain("high");
-    expect((await tool("settings", { action: "test-connection" })).ok).toBe(true);
+    expect((await testConnection()).ok).toBe(true);
     const operationId = "first";
     const input = { operationId, sessionDir, prompt: "Describe the image", systemPrompt: "Be brief", callbacks: crypto.randomUUID(), deadline: null,
       configurationRevision: registration.configuration.revision, providerOptions: { model: "override", thinking: "high" },
@@ -93,6 +133,7 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends 
     expect(callbacks.filter(({ event }) => event.kind === "usage").map(({ event }) => event.value.total)).toEqual([10, 20]);
     await tool("start", input);
     expect(requests).toHaveLength(3);
+    await expect(tool("start", { ...input, prompt: "different" })).rejects.toThrow("回执不一致");
     await tool("start", { ...input, operationId: "cut", images: [], prompt: "break the stream" });
     expect((await status("cut")).outcome.outcome).toBe("failed");
     expect((await transcript()).filter((item: { kind: string }) => item.kind === "text").map((item: { text: string }) => item.text)).toEqual(["Streaming 你好", "Follow-up"]);
@@ -103,25 +144,48 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] Direct streams, sends 
     expect((await status("abort")).outcome.outcome).toBe("failed");
     expect(requests).toHaveLength(5);
     const revision = registration.configuration.revision;
-    await tool("settings", { action: "write", values: { model: "fixture", baseUrl, nonStreaming: true } });
+    const updated = { model: "second", baseUrl: `${baseUrl}/`, nonStreaming: true };
+    await publish(updated);
     expect(registration.configuration.revision).not.toBe(revision);
     expect(registration.capabilities.images).toBe(false);
-    const move = { action: "write", values: { model: "fixture", baseUrl: "https://other.example/v1" } };
-    expect((await tool("settings", { action: "validate", input: move })).ok).toBe(false);
-    await expect(tool("settings", move)).rejects.toThrow("API Key");
-    credential = "";
-    expect((await tool("settings", move)).values.baseUrl).toBe(move.values.baseUrl);
-    expect((await tool("health")).available).toBe(false);
-    await tool("settings", { action: "write", values: { model: "fixture", baseUrl, nonStreaming: true } });
-    credential = key;
-    expect((await tool("inspect")).data.models[0].effort).toBeNull();
-    expect((await tool("settings", { action: "test-connection" })).ok).toBe(true);
+    expect((await tool("inspect")).data.models).toEqual([{ id: "second", label: "second", effort: null }]);
+    await tool("start", { ...input, operationId: "stale" });
+    expect((await status("stale")).outcome.error).toContain("设置已变化");
+    expect((await testConnection()).ok).toBe(true);
+    expect(requests.at(-1).model).toBe("second");
     expect(requests.at(-1)).not.toHaveProperty("stream");
     expect(requests.at(-1)).not.toHaveProperty("stream_options");
+    const move = { model: "fixture", baseUrl: new URL("/v1", other.url).href };
+    expect(await validate(move)).toMatchObject({ ok: false, message: expect.stringContaining("清除旧 API Key") });
+    await expect(tool("settings", { action: "write", values: move })).rejects.toThrow("操作无效");
+    // A source edit can change the address without going through the Web form.
+    await publish(move);
+    expect((await tool("health")).available).toBe(false);
+    expect(await testConnection()).toMatchObject({ ok: false, message: expect.stringContaining("API Key") });
+    await tool("start", { ...input, operationId: "unbound", configurationRevision: registration.configuration.revision, images: [], providerOptions: {} });
+    expect((await status("unbound")).outcome.error).toContain("API Key");
+    expect(otherRequests).toBe(0);
+    await publish(updated);
+    delete credentials[view.sections[0].fields[0].secretField];
+    const moved = await validate(move);
+    expect(moved.ok).toBe(true);
+    expect(moved.credentialField).not.toBe(first.credentialField);
+    await publish(move);
+    credentials[moved.credentialField] = "new-fixture-key";
+    expect((await testConnection()).ok).toBe(true);
+    expect(otherRequests).toBe(1);
+    await publish(updated);
+    expect((await tool("health")).available).toBe(false);
   } finally {
     finishFirst.resolve();
     finishBlocked.resolve();
     server.stop(true);
+    other.stop(true);
+    disconnect?.();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(data, { recursive: true, force: true });
     mock.restore();
   }

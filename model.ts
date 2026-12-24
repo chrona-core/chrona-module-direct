@@ -1,22 +1,25 @@
+import { settingsConfig } from "./settings.config";
+
 type Image = { mime: string; base64: string };
 type Part = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 export type Message = { role: "system" | "user" | "assistant"; content: string | Part[] };
 export const efforts = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
 type Effort = typeof efforts[number];
 export type ModelSettings = { baseUrl: string; model: string; images?: boolean; reasoning?: boolean; nonStreaming?: boolean };
-export const defaultBaseUrl = "https://api.openai.com/v1";
 
-export function modelSettings(values: Record<string, unknown>): ModelSettings {
-  const base = String(values.baseUrl ?? "").trim() || defaultBaseUrl;
+export function modelSettings(values: Record<string, unknown>) {
+  const base = String(values.baseUrl ?? "").trim() || settingsConfig.baseUrl.default;
   const model = String(values.model ?? "").trim();
   const url = URL.parse(base);
   const loopback = url && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (!url || !(url.protocol === "https:" || (url.protocol === "http:" && loopback)) || url.username || url.password || url.search || url.hash) {
-    throw new Error("请输入 HTTPS Base URL。本机模型服务可以使用回环 HTTP 地址。");
+    return { baseUrl: base, error: "请输入 HTTPS Base URL。本机模型服务可以使用回环 HTTP 地址。" };
   }
-  if (!model || model.length > 500) throw new Error("请输入有效的模型 ID。");
-  return { baseUrl: url.href.replace(/\/+$/, ""), model, ...(values.images === true && { images: true }),
+  const baseUrl = url.href.replace(/\/+$/, "");
+  if (!model || model.length > 500) return { baseUrl, error: "请输入有效的模型 ID。" };
+  const config: ModelSettings = { baseUrl, model, ...(values.images === true && { images: true }),
     ...(values.reasoning === true && { reasoning: true }), ...(values.nonStreaming === true && { nonStreaming: true }) };
+  return { baseUrl, config };
 }
 
 export function userContent(text: string, images: Image[] = []): Message["content"] {

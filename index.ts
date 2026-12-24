@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { applicationCall, chrona, on } from "chrona";
-import { defaultBaseUrl, efforts, modelSettings, ModelRequestError, reasoningEffort, reply, userContent, type Message, type ModelSettings } from "./model";
+import { applicationCall, chrona, on, onDisconnect } from "chrona";
+import { storage } from "chrona/storage";
+import { settingsConfig } from "./settings.config";
+import { efforts, modelSettings, ModelRequestError, reasoningEffort, reply, userContent, type Message, type ModelSettings } from "./model";
 
 const name = "Direct model API";
 const secretName = "direct_model_api";
@@ -10,7 +12,9 @@ type Images = Parameters<typeof userContent>[1];
 type InputMarker = { kind: "user"; id: string; at: string; inputDigest: string };
 type Live = { controller: AbortController; sessionDir: string; partial: string; at: string; input?: InputMarker; queue: string[]; remaining: number; accepting: boolean };
 const operations = new Map<string, Live>();
-const settingsPath = join(chrona.paths.data, "model.json");
+const receipts = storage.resource("receipts", "sqlite")();
+receipts.exec("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, digest TEXT NOT NULL, outcome TEXT)");
+onDisconnect(() => receipts.close());
 type Start = { operationId: string; sessionDir: string; prompt: string; systemPrompt: string; model?: string; callbacks: string; deadline: string | null; configurationRevision?: string; images?: Images; providerOptions?: { model?: string; thinking?: unknown } };
 type Outcome = { outcome: "finished" | "failed" | "timed_out"; sessionId: string | null; error: string | null; stopEvidence?: "provider_idle" };
 type Turn = { id: string; at: string; prompt: Message["content"]; text: string; followUp?: true };
@@ -20,22 +24,26 @@ async function read<T>(path: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(path, "utf8")) as T; }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 }
-async function save(path: string, data: unknown, create = false) {
+async function save(path: string, data: unknown) {
   const staging = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(staging, JSON.stringify(data), { flag: "wx", mode: 0o600 });
-    if (create) await link(staging, path);
-    else await rename(staging, path);
+    await rename(staging, path);
   } finally { await rm(staging, { force: true }); }
 }
 function digest(value: unknown) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 function inputMarker(id: string, at: string, text: string): InputMarker {
   return { kind: 'user', id: `${id}:user`, at, inputDigest: createHash('sha256').update(text).digest('hex') };
 }
-function receiptPath(id: string) { return join(chrona.paths.data, `run-${digest(id)}.json`); }
+function readReceipt(id: string) {
+  const row = receipts.query<{ digest: string; outcome: string | null }, [string]>("SELECT digest, outcome FROM receipts WHERE id = ?").get(id);
+  return row && { digest: row.digest, outcome: row.outcome && JSON.parse(row.outcome) };
+}
 function historyPath(sessionDir: string) { return join(sessionDir, "direct.json"); }
-async function key() {
-  try { return (await chrona.secret({ name: secretName })).value.apiKey ?? ""; }
+// The kernel permits up to 41 characters per credential field.
+function credentialField(baseUrl: string) { return `apiKey_${digest(baseUrl).slice(0, 32)}`; }
+async function key(baseUrl: string) {
+  try { return (await chrona.secret({ name: secretName })).value[credentialField(baseUrl)] ?? ""; }
   catch (error) {
     if ((error as { code?: string }).code !== "unavailable") throw error;
     return "";
@@ -51,37 +59,36 @@ async function register(settings?: ModelSettings) {
   });
 }
 
-async function settings(args: Record<string, unknown>) {
-  let current = await read<ModelSettings>(settingsPath);
+async function settings(args: Record<string, unknown>, params: Record<string, unknown>) {
+  const current = modelSettings(params);
   if (args.action === "test-connection") {
-    if (!current) return { ok: false, message: "请先填写模型 ID。" };
+    if (!current.config) return { ok: false, message: current.error };
     try {
-      await reply(current, await key(), [{ role: "user", content: "Reply with OK." }], AbortSignal.timeout(12_000));
+      await reply(current.config, await key(current.baseUrl), [{ role: "user", content: "Reply with OK." }], AbortSignal.timeout(12_000));
       return { ok: true, message: "模型连接测试通过" };
     } catch (error) { return { ok: false, message: replyError(error) }; }
   }
-  if (args.action === "validate" || args.action === "write") {
-    const input = args.action === "validate" ? args.input as typeof args : args;
-    const next = modelSettings(input.values as typeof args);
-    if (current && current.baseUrl !== next.baseUrl && (args.action === "validate" || await key())) {
-      const message = "请先清除旧 API Key，单独保存新地址后再填写新密钥。";
-      if (args.action === "validate") return { ok: false, message };
-      throw new Error(message);
+  if (args.action === "validate") {
+    const input = args.input as { action?: string; values?: Record<string, unknown> } | undefined;
+    if (input?.action !== "write" || !input.values) throw new Error("模型设置操作无效。");
+    const next = modelSettings(input.values);
+    if (!next.config) return { ok: false, message: next.error };
+    if (current.baseUrl !== next.baseUrl && await key(current.baseUrl)) {
+      return { ok: false, message: "请先清除旧 API Key，单独保存新地址后再填写新密钥。" };
     }
-    if (args.action === "validate") return { ok: true, message: "模型设置有效。" };
-    await save(settingsPath, next);
-    await register(next);
-    current = next;
+    return { ok: true, message: "模型设置有效。", credentialField: credentialField(next.baseUrl) };
   }
-  const configured = !!await key();
-  return { version: 1, values: current ?? { baseUrl: "", model: "" }, managedCredentials: [secretName], sections: [{
+  if (args.action !== "read") throw new Error("模型设置操作无效。");
+  const configured = !!await key(current.baseUrl);
+  return { version: 1, values: params, managedCredentials: [secretName], sections: [{
     id: "model", title: "Model connection", validate: true, fields: [
-      { key: "apiKey", kind: "secret", label: "API Key", secretName, secretField: "apiKey", configured, allowClear: true, required: !current },
-      { key: "model", kind: "string", label: "Model ID", required: true },
-      { key: "baseUrl", kind: "string", label: "Base URL", placeholder: defaultBaseUrl, immutableOnEdit: !!current && configured, ...(current && { description: "更换服务时，先清除旧密钥，单独保存新地址后再填写新密钥。" }) },
-      { key: "images", kind: "boolean", label: "Image input", description: "Enable for models that accept images." },
-      { key: "reasoning", kind: "boolean", label: "Reasoning effort", description: "Enable for models that accept reasoning_effort." },
-      { key: "nonStreaming", kind: "boolean", label: "Return replies all at once", description: "Enable for APIs that reject streaming options." },
+      { key: "apiKey", kind: "secret", label: "API Key", secretName, secretField: credentialField(current.baseUrl), configured, allowClear: true, required: !current.config },
+      { key: "model", kind: settingsConfig.model.type, label: "Model ID", required: true },
+      { key: "baseUrl", kind: settingsConfig.baseUrl.type, label: "Base URL", placeholder: settingsConfig.baseUrl.default, immutableOnEdit: configured,
+        description: "更换服务时，先清除旧密钥，单独保存新地址后再填写新密钥。" },
+      { key: "images", kind: settingsConfig.images.type, label: "Image input", description: settingsConfig.images.description },
+      { key: "reasoning", kind: settingsConfig.reasoning.type, label: "Reasoning effort", description: settingsConfig.reasoning.description },
+      { key: "nonStreaming", kind: settingsConfig.nonStreaming.type, label: "Return replies all at once", description: settingsConfig.nonStreaming.description },
     ],
   }] };
 }
@@ -145,34 +152,34 @@ async function run(input: Start, config: ModelSettings, apiKey: string, live: Li
     // This provider has no child process or pending tool work once its request has settled.
     receipt.outcome = { outcome: controller.signal.reason?.name === "TimeoutError" ? "timed_out" : "failed", sessionId: null, error: message };
   } finally { live.accepting = false; clearTimeout(timer); }
-  try { await save(receiptPath(operationId), receipt); }
+  try { receipts.run("UPDATE receipts SET outcome = ? WHERE id = ?", [JSON.stringify(receipt.outcome), operationId]); }
   finally { operations.delete(operationId); }
   await emit({ kind: "settled", operationId, outcome: receipt.outcome });
 }
 
-on("activated", async () => { await register(await read<ModelSettings>(settingsPath)); return {}; });
-on("tool", async ({ id, args }) => {
+on("register", async ({ params }) => { await register(modelSettings(params).config); return {}; });
+on("tool", async ({ id, args, params }) => {
   const handle = async () => {
-    if (id === "settings") return settings(args);
+    if (id === "settings") return settings(args, params);
     if (id === "health" || id === "inspect" || id === "start") {
-      const config = await read<ModelSettings>(settingsPath);
+      const current = modelSettings(params);
+      const { config } = current;
       if (id === "inspect") return { query: "models", version: 1, data: { defaultModel: config?.model ?? null, nextCursor: null,
         models: config ? [{ id: config.model, label: config.model, effort: config.reasoning ? { options: [...efforts], default: null } : null }] : [] } };
-      const apiKey = await key();
-      const error = !apiKey ? "请先填写 API Key。" : !config ? "请先填写模型 ID。" : null;
+      const apiKey = config ? await key(config.baseUrl) : "";
+      const error = current.error ?? (apiKey ? null : "请先填写 API Key。");
       if (id === "health") return { name, available: !error, supportsRunModel: true, complete: false, sandboxed: false, error };
       const input = args as unknown as Start;
       const { operationId } = input;
       const hash = digest(input);
-      const path = receiptPath(operationId);
       const unavailable = error ?? (config && input.configurationRevision === digest(config) ? null : "模型设置已变化，请重新发起对话。")
         ?? (input.images?.length && !config?.images ? "此模型未启用图片输入。" : null)
         ?? (input.model && input.providerOptions?.model && input.model !== input.providerOptions.model ? "所选模型与本轮指定的模型冲突。" : null);
       const receipt: Receipt = { digest: hash, outcome: unavailable ? { outcome: "failed", sessionId: null, error: unavailable } : null };
-      try { await save(path, receipt, true); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if ((await read<Receipt>(path))?.digest !== hash) throw new Error("模型请求与已有回执不一致。");
+      const inserted = receipts.run("INSERT INTO receipts VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+        [operationId, hash, receipt.outcome && JSON.stringify(receipt.outcome)]);
+      if (!inserted.changes) {
+        if (readReceipt(operationId)?.digest !== hash) throw new Error("模型请求与已有回执不一致。");
         return { operationId };
       }
       if (receipt.outcome || !config) return { operationId };
@@ -198,7 +205,7 @@ on("tool", async ({ id, args }) => {
     }
     const operationId = String(args.operationId);
     if (id === "status") {
-      const receipt = await read<Receipt>(receiptPath(operationId));
+      const receipt = readReceipt(operationId);
       return { operationId, outcome: receipt?.outcome ?? null, failure: !receipt?.outcome && !operations.has(operationId) };
     }
     if (id === "abort") { operations.get(operationId)?.controller.abort(); return { requested: true }; }

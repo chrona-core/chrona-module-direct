@@ -1,16 +1,17 @@
-{
+export const moduleConfig = {
   "manifestVersion": 1,
   "version": "0.1.0",
   "provides": {
     "provider": "1.0.0"
   },
   "requires": {
-    "kernel.agent": "^1.0.0"
+    "kernel.agent": "^1.0.0",
+    "kernel.lifecycle": "^1.1.0"
   },
   "name": "direct",
   "description": "Chat with an OpenAI-compatible model API without a local agent executable.",
   "entry": "index.ts",
-  "activated": true,
+  "register": true,
   "keepAlive": true,
   "effects": [
     "network"
@@ -26,7 +27,7 @@
   "tools": [
     {
       "name": "settings",
-      "description": "Configure the model connection",
+      "description": "Inspect, validate or test the model connection",
       "visibility": [
         "owner"
       ],
@@ -35,12 +36,8 @@
         "type": "object",
         "properties": {
           "action": {
-            "type": "string"
-          },
-          "values": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": true
+            "type": "string",
+            "enum": ["read", "validate", "test-connection"]
           },
           "input": {
             "type": "object",
@@ -339,5 +336,15 @@
       },
       "output": {}
     }
-  ]
-}
+  ],
+  "metadata": {
+    "schema": 1,
+    "title": "Direct",
+    "titleZh": "直连模型",
+    "description": "直连兼容 OpenAI 的模型 API。",
+    "descriptionEn": "Connect directly to an OpenAI-compatible model API.",
+    "category": "Providers",
+    "categoryZh": "执行提供方",
+    "icon": "zap"
+  }
+};
