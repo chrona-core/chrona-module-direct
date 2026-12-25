@@ -1,4 +1,4 @@
-import { settingsConfig } from "./settings.config";
+import { settingsConfig } from "./preferences";
 
 type Image = { mime: string; base64: string };
 type Part = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };

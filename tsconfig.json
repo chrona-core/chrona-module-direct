@@ -6,6 +6,7 @@
     "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "types": [
       "bun"
@@ -21,6 +22,7 @@
     "allowJs": false
   },
   "include": [
+    "module.config.ts",
     "index.ts",
     "model.ts"
   ],

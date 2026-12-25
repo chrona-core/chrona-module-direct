@@ -3,7 +3,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { applicationCall, chrona, on, onDisconnect } from "chrona";
 import { storage } from "chrona/storage";
-import { settingsConfig } from "./settings.config";
+import { settingsConfig } from "./preferences";
 import { efforts, modelSettings, ModelRequestError, reasoningEffort, reply, userContent, type Message, type ModelSettings } from "./model";
 
 const name = "Direct model API";

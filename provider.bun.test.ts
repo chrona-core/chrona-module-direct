@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { settingsConfig } from "./settings.config";
+import { settingsConfig } from "./preferences";
 
 const key = "offline-fixture-key";
 const event = (value: object | string) => `data: ${typeof value === "string" ? value : JSON.stringify(value)}\r\n\r\n`;
@@ -59,7 +59,7 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
   const handlers = new Map<string, (args?: any) => Promise<any>>();
   const previous = { CHRONA_DATA: process.env.CHRONA_DATA, CHRONA_RESOURCES: process.env.CHRONA_RESOURCES };
   process.env.CHRONA_DATA = data;
-  process.env.CHRONA_RESOURCES = JSON.stringify((await import("./storage.config")).storageConfig);
+  process.env.CHRONA_RESOURCES = JSON.stringify((await Bun.file(join(import.meta.dir, '../release/direct/module.json')).json()).storage);
   let disconnect: () => void;
   mock.module("chrona", () => ({
     onDisconnect: (handler: () => void) => { disconnect = handler; },
