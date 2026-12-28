@@ -106,12 +106,12 @@ export default defineModule({
     },
     inject: {
       contract: "provider",
-      description: "Report that this provider does not support in-flight messages",
+      description: "Queue a follow-up message or enabled images after the current reply",
       visibility: ["kernel"],
       input: z.strictObject({
         operationId: z.string(),
         message: z.string().optional(),
-        images: z.array(z.looseObject({})).optional(),
+        images: z.array(z.strictObject({ mime: z.string(), base64: z.string() })).optional(),
       }),
       output: z.unknown(),
     },
@@ -132,7 +132,7 @@ export default defineModule({
       description: "Read recent assistant replies",
       visibility: ["kernel"],
       readOnly: true,
-      input: z.strictObject({ sessionDir: z.string(), limit: z.number(), runId: z.string().optional() }),
+      input: z.strictObject({ sessionDir: z.string(), limit: z.number(), runId: z.string().optional(), page: z.boolean().optional(), cursor: z.string().optional() }),
       output: z.unknown(),
     },
   },

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { settingsConfig } from "./preferences";
+import { modelSettings, reasoningEffort, reply } from "./model";
 
 const key = "offline-fixture-key";
 const event = (value: object | string) => `data: ${typeof value === "string" ? value : JSON.stringify(value)}\r\n\r\n`;
@@ -18,6 +19,44 @@ async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean) {
   throw new Error("Direct fixture deadline");
 }
 
+test("[DIRECT-003] [DIRECT-005] Direct does not cap model IDs or restrict enabled effort to suggestions", () => {
+  const model = "long-id".repeat(100);
+  const config = modelSettings({ model, reasoning: true }).config;
+  expect(config?.model === model).toBe(true);
+  expect(reasoningEffort(config!, "adaptive")).toBe("adaptive");
+  expect(() => reasoningEffort({ ...config!, reasoning: false }, "adaptive")).toThrow();
+  expect(() => reasoningEffort(config!, " ")).toThrow();
+});
+
+test("[DIRECT-002] JSON and SSE retain text, usage, visible reasoning, alternatives and finish reasons", async () => {
+  let response: Response;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => response });
+  try {
+    for (const stream of [true, false]) {
+      const read = (choices: object[]) => {
+        const result = { choices, usage: { prompt_tokens: 7, completion_tokens: 3 } };
+        response = stream ? new Response(event(result) + event("[DONE]"), { headers: { "content-type": "text/event-stream" } }) : Response.json(result);
+        return reply({ model: "fixture", baseUrl: server.url.origin, nonStreaming: !stream }, key, [], new AbortController().signal);
+      };
+      const field = stream ? "delta" : "message";
+      for (const finishReason of ["stop", "length", "content_filter", "tool_calls", "custom"]) {
+        const result = await read([{ index: 0, [field]: { content: "existing" }, finish_reason: finishReason }]);
+        expect(result).toMatchObject({ text: "existing", finishReason, usage: { completion_tokens: 3 } });
+      }
+      const result = await read([
+        { index: 1, [field]: { content: [{ type: "text", text: "second" }, { type: "text", text: "!" }] }, finish_reason: "length" },
+        { index: 0, [field]: { reasoning_content: "thought", content: "first" }, finish_reason: "stop" },
+      ]);
+      expect(result.choices).toMatchObject([
+        { index: 0, text: "first", thinking: "thought", finishReason: "stop" },
+        { index: 1, text: "second!", finishReason: "length" },
+      ]);
+      expect(await read([{ [field]: { reasoning_content: "thinking only" }, finish_reason: "length" }]))
+        .toMatchObject({ text: "", finishReason: "length", choices: [{ thinking: "thinking only" }] });
+    }
+  } finally { server.stop(true); }
+});
+
 test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct binds credentials to the configured endpoint, reloads settings and streams conversation turns", async () => {
   const credentials: Record<string, string> = { apiKey: "unbound-legacy-key" };
   const data = await mkdtemp(join(tmpdir(), "chrona-direct-test-"));
@@ -27,11 +66,14 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
   const callbacks: any[] = [];
   const finishFirst = Promise.withResolvers<void>();
   const finishBlocked = Promise.withResolvers<void>();
+  let respond: ((body: any) => Response) | undefined;
+  let failUsage = false;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     expect(new URL(request.url).pathname).toBe("/v1/chat/completions");
     if (request.headers.get("authorization") !== `Bearer ${key}`) return new Response(null, { status: 401 });
     const body = await request.json();
     requests.push(body);
+    if (respond) return respond(body);
     if (body.messages.at(-1).content === "Reply with OK.") return Response.json({ choices: [{ message: { content: "OK" } }] });
     const first = Array.isArray(body.messages.at(-1).content);
     const cut = body.messages.at(-1).content === "break the stream";
@@ -69,6 +111,7 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
     } },
     applicationCall: async (name: string, args: unknown) => {
       if (name === "agent.register") registration = args;
+      else if (failUsage && (args as any).event.kind === "usage") throw new Error("offline accounting");
       else callbacks.push(args);
     },
     on: (name: string, handler: (args?: any) => Promise<any>) => handlers.set(name, handler),
@@ -146,13 +189,124 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
     await expect(tool("start", { ...input, prompt: "different" })).rejects.toThrow("回执不一致");
     await tool("start", { ...input, operationId: "cut", images: [], prompt: "break the stream" });
     expect((await status("cut")).outcome.outcome).toBe("failed");
-    expect((await transcript()).filter((item: { kind: string }) => item.kind === "text").map((item: { text: string }) => item.text)).toEqual(["Streaming 你好", "Follow-up"]);
+    expect((await transcript()).at(-1)).toMatchObject({ kind: "text", text: "Follow-up", id: "cut:0" });
     await tool("start", { ...input, operationId: "abort", images: [], prompt: "block until stopped" });
     await until(async () => requests.length, length => length === 5);
     expect(await tool("inject", { operationId: "abort", message: "Do not send" })).toEqual({ accepted: true });
     expect(await tool("abort", { operationId: "abort" })).toEqual({ requested: true });
     expect((await status("abort")).outcome.outcome).toBe("failed");
+    expect((await status("abort")).followUps).toMatchObject([{ state: "not_sent" }]);
     expect(requests).toHaveLength(5);
+
+    const run = (operationId: string) => tool("start", { ...input, operationId, images: [], prompt: operationId });
+    const sse = (frames: string) => new Response(frames, { headers: { "content-type": "text/event-stream" } });
+    for (const stream of [true, false]) for (const reason of ["length", "content_filter", "stop"]) {
+      const id = `${stream}-${reason}`;
+      const choice = { [stream ? "delta" : "message"]: { content: `answer ${id}` }, finish_reason: reason };
+      respond = () => stream ? sse(event({ choices: [choice] }) + done) : Response.json({ choices: [choice] });
+      await run(id);
+      const { outcome } = await status(id);
+      expect(outcome.outcome).toBe(reason === "stop" ? "finished" : "failed");
+      if (reason !== "stop") expect(outcome.error).toContain(reason);
+      expect((await transcript()).at(-1)).toMatchObject({ text: `answer ${id}` });
+      expect(callbacks).toContainEqual(expect.objectContaining({ event: { kind: "raw", value: { turnId: `${id}:0`, index: 0, finish_reason: reason } } }));
+    }
+    const long = "你".repeat(24001) + "🎉";
+    let close!: ReadableStreamDefaultController<Uint8Array>;
+    const encode = (s: string) => new TextEncoder().encode(s);
+    respond = () => new Response(new ReadableStream({ start(controller) {
+      close = controller;
+      controller.enqueue(encode(delta(long + key.slice(0, -1))));
+    } }), { headers: { "content-type": "text/event-stream" } });
+    await run("long");
+    const live = () => tool("transcript", { sessionDir, runId: "long", limit: 1 });
+    expect((await until(live, items => items[0]?.partial))[0].text === long).toBe(true);
+    for (let i = 0; i < 11; i++) await tool("inject", { operationId: "long", message: `queued-${i}` });
+    expect((await tool("status", { operationId: "long" })).followUps.every((item: any) => item.state === "queued")).toBe(true);
+    const count = requests.length;
+    close.enqueue(encode(delta(key.at(-1)!) + event({ choices: [{ delta: {}, finish_reason: "length" }] }) + done));
+    close.close();
+    const stopped = await status("long");
+    expect(stopped.followUps).toHaveLength(11);
+    expect(stopped.followUps.every((item: any) => item.state === "not_sent")).toBe(true);
+    expect(stopped.outcome.error).toContain("length");
+    expect(requests).toHaveLength(count);
+    expect((await live())[0].text === long + "[redacted]").toBe(true);
+
+    respond = () => sse(delta("saved") + done);
+    failUsage = true;
+    await run("image");
+    await tool("inject", { operationId: "image", images: input.images });
+    expect((await status("image"))).toMatchObject({ outcome: { outcome: "finished" }, followUps: [{ state: "finished" }] });
+    failUsage = false;
+    expect(requests.at(-1).messages.at(-1).content[1].type).toBe("image_url");
+    expect(requests.at(-1).messages.some((item: any) => item.content === "long" || item.content === "break the stream")).toBe(false);
+    expect((await transcript()).at(-2)).toMatchObject({ kind: "user" });
+    respond = () => Response.json({ choices: [{ message: { reasoning_content: "still thinking" }, finish_reason: "length" }] });
+    await run("thinking");
+    expect((await status("thinking")).outcome.error).toContain("length");
+    expect((await transcript()).at(-1)).toMatchObject({ thinking: true, text: "still thinking" });
+    expect(await testConnection()).toMatchObject({ ok: false, message: expect.stringContaining("length") });
+    respond = () => sse(event({ choices: [
+      { index: 1, delta: { content: "B" } }, { index: 0, delta: { content: [{ type: "text", text: "A" }] } },
+    ] }) + event({ choices: [{ index: 0, delta: { content: "1" }, finish_reason: "stop" },
+      { index: 1, delta: { content: "2" }, finish_reason: "stop" }] }) + done);
+    await run("alternatives");
+    expect((await status("alternatives")).outcome.error).toContain("多个候选");
+    expect((await transcript()).slice(-2)).toMatchObject([{ text: "A1" }, { text: "B2" }]);
+    const pages = [];
+    let cursor: string | null = null;
+    do {
+      const page = await tool("transcript", { sessionDir, page: true, limit: 2, ...(cursor && { cursor }) });
+      pages.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(pages[0].text).toBe("Streaming 你好");
+    expect(pages.slice(-10)).toEqual(await transcript());
+
+    // Fresh module instance, same durable receipts, no access to the previous live map.
+    respond = body => body.messages.at(-1).content === "restart"
+      ? sse(delta("ack") + done) : new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(encode(delta("working")));
+      } }), { headers: { "content-type": "text/event-stream" } });
+    await run("restart");
+    await tool("inject", { operationId: "restart", message: "in flight" });
+    await tool("inject", { operationId: "restart", message: "pending", images: input.images });
+    await until(() => tool("transcript", { sessionDir, runId: "restart", limit: 1 }), items => items[0].text === "working");
+    const oldTool = handlers.get("tool")!, oldDisconnect = disconnect;
+    const beforeRestart = requests.length;
+    try {
+      const entry = packageRoot ? join(packageRoot, "index.ts") : "./index.ts";
+      await import(`${entry}?restart`);
+      expect(handlers.get("tool")).not.toBe(oldTool);
+      const original = await tool("status", { operationId: "restart" });
+      expect(original).toMatchObject({ outcome: null, failure: true, followUps: [
+        { position: 1, state: "unknown" }, { position: 2, state: "not_sent" },
+      ] });
+      await run("restart");
+      expect(await tool("status", { operationId: "restart" })).toEqual(original);
+      expect((await tool("status", { operationId: "long" })).followUps).toEqual(stopped.followUps);
+      expect(requests).toHaveLength(beforeRestart);
+    } finally {
+      if (disconnect !== oldDisconnect) disconnect();
+      disconnect = oldDisconnect;
+      handlers.set("tool", oldTool);
+      await tool("abort", { operationId: "restart" });
+      await status("restart");
+    }
+    expect((await transcript()).at(-1)).toMatchObject({ text: "working" });
+    expect((await status("restart")).followUps).toMatchObject([{ state: "unknown" }, { state: "not_sent" }]);
+    expect(requests).toHaveLength(beforeRestart);
+    respond = body => body.messages.at(-1).content === "rejected"
+      ? new Response(null, { status: 403 }) : Response.json({ choices: [{ message: { content: "received" }, finish_reason: "stop" }] });
+    await tool("start", { ...input, operationId: "reject", images: [], providerOptions: { thinking: "adaptive" } });
+    for (const message of ["accepted", "rejected", "pending"]) await tool("inject", { operationId: "reject", message });
+    expect((await status("reject")).followUps).toMatchObject([
+      { state: "finished" }, { state: "failed", error: expect.stringContaining("拒绝认证") }, { state: "not_sent" },
+    ]);
+    expect(requests.at(-1).reasoning_effort).toBe("adaptive");
+    expect(requests.at(-1).messages.at(-1).content).toBe("rejected");
+    respond = undefined;
     const revision = registration.configuration.revision;
     const updated = { model: "second", baseUrl: `${baseUrl}/`, nonStreaming: true };
     await publish(updated);
@@ -165,6 +319,9 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
     expect(requests.at(-1).model).toBe("second");
     expect(requests.at(-1)).not.toHaveProperty("stream");
     expect(requests.at(-1)).not.toHaveProperty("stream_options");
+    await tool("start", { ...input, configurationRevision: registration.configuration.revision, operationId: "no-images", images: [], providerOptions: {} });
+    await expect(tool("inject", { operationId: "no-images", images: input.images })).rejects.toThrow("未启用图片");
+    expect((await status("no-images")).followUps).toBeUndefined();
     const move = { model: "fixture", baseUrl: new URL("/v1", other.url).href };
     expect(await validate(move)).toMatchObject({ ok: false, message: expect.stringContaining("清除旧 API Key") });
     await expect(tool("settings", { action: "write", values: move })).rejects.toThrow("操作无效");
