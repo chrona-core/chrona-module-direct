@@ -58,10 +58,10 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
   let registration: any;
   const handlers = new Map<string, (args?: any) => Promise<any>>();
   const previous = { CHRONA_DATA: process.env.CHRONA_DATA, CHRONA_RESOURCES: process.env.CHRONA_RESOURCES };
-  process.env.CHRONA_DATA = data;
-  process.env.CHRONA_RESOURCES = JSON.stringify((await Bun.file(join(import.meta.dir, '../release/direct/module.json')).json()).storage);
+  const packageRoot = process.env.CHRONA_TEST_PACKAGE;
   let disconnect: () => void;
   mock.module("chrona", () => ({
+    defineModule: <T>(config: T) => config,
     onDisconnect: (handler: () => void) => { disconnect = handler; },
     chrona: { paths: { data }, secret: async ({ name }: { name: string }) => {
       expect(name).toBe("direct_model_api");
@@ -74,7 +74,12 @@ test("[DIRECT-001] [DIRECT-002] [DIRECT-003] [DIRECT-004] [DIRECT-005] Direct bi
     on: (name: string, handler: (args?: any) => Promise<any>) => handlers.set(name, handler),
   }));
   try {
-    await import(process.env.CHRONA_TEST_PACKAGE ? join(process.env.CHRONA_TEST_PACKAGE, "index.ts") : "./index");
+    const storage = packageRoot
+      ? (await Bun.file(join(packageRoot, "module.json")).json()).storage
+      : (await import("./module.config")).default.data.storage;
+    process.env.CHRONA_DATA = data;
+    process.env.CHRONA_RESOURCES = JSON.stringify(storage);
+    await import(packageRoot ? join(packageRoot, "index.ts") : "./index");
     const defaults = Object.fromEntries(Object.entries(settingsConfig).map(([key, spec]) => [key, spec.default]));
     let params = defaults;
     const publish = async (values: object) => {
